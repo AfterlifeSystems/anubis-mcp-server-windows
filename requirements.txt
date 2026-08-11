@@ -1,0 +1,8 @@
+fastmcp
+pandas
+httpx
+python-dotenv
+sse-starlette
+uvicorn
+websockets
+pywin32; sys_platform == "win32"
