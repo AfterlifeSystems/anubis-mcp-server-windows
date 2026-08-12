@@ -58,9 +58,12 @@ To check on it later, open **NeuralNexus MCP Manager** from the Start menu.
 
 If you have the source rather than the packaged installer:
 
-```
-Double-click:  Install NeuralNexus MCP.cmd
-```
+1. Download the repo zip and **extract the whole archive** to a folder
+   (do not double-click the `.cmd` from inside the zip window — Windows then
+   only unpacks that one file and install will fail looking for `scripts\`).
+2. Open the extracted folder. You should see `Install NeuralNexus MCP.cmd`
+   next to a `scripts` folder.
+3. Double-click `Install NeuralNexus MCP.cmd`.
 
 It requests Administrator rights, creates a virtual environment, asks for your
 API key and folder, then registers and starts the service. This path needs
