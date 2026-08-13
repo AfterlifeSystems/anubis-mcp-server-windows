@@ -1,6 +1,8 @@
-# NeuralNexus MCP manager.
+# NeuralNexus MCP manager (console).
 # Port of neuralnexus-mcp.sh from the Ubuntu and macOS builds; same command
 # surface and same interactive menu.
+#
+# For the window version, see manager.ps1 - or run this with "gui".
 
 [CmdletBinding()]
 param(
@@ -23,6 +25,7 @@ NeuralNexus MCP manager
 
 Usage:
   .\neuralnexus-mcp.cmd                       Interactive menu
+  .\neuralnexus-mcp.cmd gui                   Open the manager window
   .\neuralnexus-mcp.cmd install               Install deps and start the service
   .\neuralnexus-mcp.cmd start                 Start the service
   .\neuralnexus-mcp.cmd stop                  Stop the service
@@ -35,6 +38,9 @@ Usage:
   .\neuralnexus-mcp.cmd uninstall             Remove the service
   .\neuralnexus-mcp.cmd uninstall -Purge      Also remove .venv, config, and logs
 
+The commands that control the service ask for Administrator on their own, so
+this does not need to be run from an elevated window.
+
 Scripts (also runnable directly):
   .\scripts\install.ps1
   .\scripts\stop.ps1
@@ -46,97 +52,89 @@ Local development (separate service, uses .env.dev):
 '@
 }
 
-function Get-VenvPython {
+function Invoke-ServiceOperation {
     <#
         .SYNOPSIS
-        Loads the env file and returns the interpreter, failing with an
-        actionable message when the environment has not been created yet.
+        Run one service operation, elevating if this window is not already
+        elevated.
+
+        Either way the work happens in scripts\action.ps1, so the elevated and
+        unelevated paths cannot drift apart.
     #>
-    Import-EnvFile
-    $python = Get-PythonExecutable
-    if (-not (Test-Path $python)) {
-        Write-Error 'Python environment not found. Run ".\neuralnexus-mcp.cmd install" first.'
-        exit 1
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('install', 'uninstall', 'start', 'stop', 'restart')]
+        [string]$Action,
+
+        [switch]$Purge
+    )
+
+    if (Test-Administrator) {
+        & (Join-Path $script:ScriptsDir 'action.ps1') `
+            -Action $Action -Mode $script:McpMode -ConfigDir $script:ConfigDir `
+            -Purge:$Purge -NoPause
+        if ($LASTEXITCODE -ne 0) { throw "$Action did not finish (exit code $LASTEXITCODE)." }
+        return
     }
-    return $python
-}
 
-function Invoke-Install {
-    & (Join-Path $script:ScriptsDir 'install.ps1') @ExtraArguments
-}
-
-function Invoke-Uninstall {
-    & (Join-Path $script:ScriptsDir 'uninstall.ps1') @ExtraArguments
+    Write-Host 'This needs Administrator rights. Approve the Windows prompt...'
+    $process = Start-McpAction -Action $Action -Elevated -Purge:$Purge
+    if ($process.ExitCode -ne 0) {
+        throw "$Action did not finish (exit code $($process.ExitCode)). See $($script:LogFile)."
+    }
+    Write-Host "Done: $Action."
 }
 
 function Show-Folders {
-    $python = Get-VenvPython
-    Push-Location $script:RootDir
-    try {
-        & $python -c @'
-from src.daemon.config import DaemonConfig
+    $folders = Get-SharedFolders
+    if ($folders.Count -eq 0) {
+        Write-Host 'No folders are shared yet. Add one with:'
+        Write-Host '  .\neuralnexus-mcp.cmd add-folder C:\path\to\folder'
+        return
+    }
+    Write-Host 'Shared folders:'
+    foreach ($folder in $folders) { Write-Host "  $folder" }
+}
 
-watched_roots = DaemonConfig.load().watched_roots
-if not watched_roots:
-    print("No folders are shared yet. Add one with:")
-    print("  .\\neuralnexus-mcp.cmd add-folder C:\\path\\to\\folder")
-else:
-    print("Shared folders:")
-    for root in watched_roots:
-        print(f"  {root}")
-'@
-    }
-    finally {
-        Pop-Location
-    }
+function Restart-AfterFolderChange {
+    <#
+        .SYNOPSIS
+        The running service holds its folder list in memory, so a config change
+        only takes effect on restart. Elevates for it rather than leaving the
+        user with a note to go and do it themselves.
+    #>
+    if (-not (Test-ServiceInstalled)) { return }
+    if (-not (Test-ServiceRunning)) { return }
+    Write-Host 'Restarting the service so the change takes effect...'
+    Invoke-ServiceOperation -Action 'restart'
 }
 
 function Add-Folder {
     param([string[]]$Folders)
 
     if (-not $Folders -or $Folders.Count -eq 0) {
-        Write-Error 'Usage: .\neuralnexus-mcp.cmd add-folder "C:\path\to\folder" [...]'
-        exit 1
+        throw 'Usage: .\neuralnexus-mcp.cmd add-folder "C:\path\to\folder" [...]'
     }
-
-    $resolved = @()
-    foreach ($folder in $Folders) {
-        $expanded = [Environment]::ExpandEnvironmentVariables($folder)
-        if (-not (Test-Path -LiteralPath $expanded -PathType Container)) {
-            Write-Error "Not a directory: $folder"
-            exit 1
-        }
-        $resolved += (Resolve-Path -LiteralPath $expanded).Path
-    }
-
-    $python = Get-VenvPython
-    Push-Location $script:RootDir
-    try {
-        & $python -m src.daemon configure --add-watch @resolved
-    }
-    finally {
-        Pop-Location
-    }
-    Restart-McpServiceIfRunning
+    Add-SharedFolder -Folders $Folders
+    Restart-AfterFolderChange
 }
 
 function Remove-Folder {
     param([string[]]$Folders)
 
     if (-not $Folders -or $Folders.Count -eq 0) {
-        Write-Error 'Usage: .\neuralnexus-mcp.cmd remove-folder "C:\path\to\folder" [...]'
-        exit 1
+        throw 'Usage: .\neuralnexus-mcp.cmd remove-folder "C:\path\to\folder" [...]'
     }
+    Remove-SharedFolder -Folders $Folders
+    Restart-AfterFolderChange
+}
 
-    $python = Get-VenvPython
-    Push-Location $script:RootDir
-    try {
-        & $python -m src.daemon configure --remove-watch @Folders
+function Show-Gui {
+    $manager = Join-Path $script:RootDir 'manager.ps1'
+    if (-not (Test-Path -LiteralPath $manager)) {
+        throw "Missing $manager. Extract the whole archive to a folder and try again."
     }
-    finally {
-        Pop-Location
-    }
-    Restart-McpServiceIfRunning
+    & $manager -Mode $script:McpMode
 }
 
 function Show-FoldersMenu {
@@ -171,21 +169,36 @@ function Show-InteractiveMenu {
         Write-Host '  5) Status'
         Write-Host '  6) Shared folders (list / add / remove)'
         Write-Host '  7) Logs'
-        Write-Host '  8) Uninstall'
-        Write-Host '  9) Exit'
+        Write-Host '  8) Open the manager window'
+        Write-Host '  9) Uninstall'
+        Write-Host '  0) Exit'
         Write-Host ''
-        $choice = Read-Host 'Choose an option [1-9]'
-        switch ($choice) {
-            '1' { Invoke-Install }
-            '2' { Start-McpService }
-            '3' { Stop-McpService }
-            '4' { Restart-McpService }
-            '5' { Show-ServiceStatus }
-            '6' { Show-FoldersMenu }
-            '7' { Watch-Logs }
-            '8' { Invoke-Uninstall }
-            '9' { exit 0 }
-            default { Write-Host 'Invalid choice.' }
+        $choice = Read-Host 'Choose an option [0-9]'
+
+        # Every branch is guarded because lib.ps1 runs with an ErrorAction
+        # preference of Stop, which turns an ordinary Write-Error - "service is
+        # not installed", "needs Administrator" - into a terminating error. Left
+        # unhandled that kills the whole script, and a double-clicked window
+        # disappears with the explanation still in it.
+        try {
+            switch ($choice) {
+                '1' { Invoke-ServiceOperation -Action 'install' }
+                '2' { Invoke-ServiceOperation -Action 'start' }
+                '3' { Invoke-ServiceOperation -Action 'stop' }
+                '4' { Invoke-ServiceOperation -Action 'restart' }
+                '5' { Show-ServiceStatus }
+                '6' { Show-FoldersMenu }
+                '7' { Watch-Logs }
+                '8' { Show-Gui }
+                '9' { Invoke-ServiceOperation -Action 'uninstall' }
+                '0' { return }
+                default { Write-Host 'Invalid choice.' }
+            }
+        }
+        catch {
+            Write-Host ''
+            Write-Host $_.Exception.Message -ForegroundColor Red
+            Write-Host ''
         }
     }
 }
@@ -201,21 +214,31 @@ if (-not $Command) {
     exit 0
 }
 
-switch ($Command.ToLowerInvariant()) {
-    'install' { Invoke-Install }
-    'start' { Start-McpService }
-    'stop' { & (Join-Path $script:ScriptsDir 'stop.ps1') }
-    'restart' { Restart-McpService }
-    'status' { Show-ServiceStatus }
-    'folders' { Show-Folders }
-    'add-folder' { Add-Folder -Folders $ExtraArguments }
-    'remove-folder' { Remove-Folder -Folders $ExtraArguments }
-    'logs' { Watch-Logs }
-    'uninstall' { Invoke-Uninstall }
-    { $_ -in @('-h', '--help', 'help') } { Show-Usage }
-    default {
-        Write-Host "Unknown command: $Command"
-        Show-Usage
-        exit 1
+try {
+    switch ($Command.ToLowerInvariant()) {
+        'gui' { Show-Gui }
+        'install' { Invoke-ServiceOperation -Action 'install' }
+        'start' { Invoke-ServiceOperation -Action 'start' }
+        'stop' { Invoke-ServiceOperation -Action 'stop' }
+        'restart' { Invoke-ServiceOperation -Action 'restart' }
+        'uninstall' {
+            Invoke-ServiceOperation -Action 'uninstall' -Purge:($ExtraArguments -contains '-Purge')
+        }
+        'status' { Show-ServiceStatus }
+        'folders' { Show-Folders }
+        'add-folder' { Add-Folder -Folders $ExtraArguments }
+        'remove-folder' { Remove-Folder -Folders $ExtraArguments }
+        'logs' { Watch-Logs }
+        { $_ -in @('-h', '--help', 'help') } { Show-Usage }
+        default {
+            Write-Host "Unknown command: $Command"
+            Show-Usage
+            exit 1
+        }
     }
+}
+catch {
+    Write-Host ''
+    Write-Host $_.Exception.Message -ForegroundColor Red
+    exit 1
 }

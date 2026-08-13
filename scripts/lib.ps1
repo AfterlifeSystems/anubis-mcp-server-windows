@@ -77,6 +77,134 @@ or re-run this script from an elevated PowerShell window.
     }
 }
 
+function Start-McpAction {
+    <#
+        .SYNOPSIS
+        Run one operation in a child scripts\action.ps1 process, optionally
+        elevated, and return the process object.
+
+        This is what lets a normal-user session control the service: the
+        graphical and console managers both run unelevated, and each operation
+        that touches the Service Control Manager is re-launched through a single
+        UAC prompt instead of forcing the whole manager to run as Administrator.
+
+        The config directory is passed across the elevation boundary on purpose.
+        An elevated child resolves %APPDATA% against whichever account approved
+        the prompt, so re-deriving it there would write the config into the
+        wrong profile whenever the user elevates as a different administrator.
+        This is the same reason the Inno Setup script captures {userappdata}
+        before it elevates.
+
+        With -PassThru the caller gets the process without waiting, which is how
+        the graphical manager stays responsive while the service starts.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('setup', 'install', 'uninstall', 'start', 'stop', 'restart')]
+        [string]$Action,
+
+        [switch]$Elevated,
+
+        # Hide the console window. Left off for setup, install, and uninstall,
+        # where dependency-installation output is the only progress the user
+        # gets, and on for the quick service verbs.
+        [switch]$Hidden,
+
+        [switch]$PassThru,
+
+        # Only meaningful with -Action uninstall: also remove the virtual
+        # environment, the saved settings and API key, and the logs.
+        [switch]$Purge,
+
+        # Extra variables to hand the child through its inherited environment,
+        # for values that must not appear on a command line. Applied after
+        # Import-EnvFile so the caller's value wins over the env file.
+        [hashtable]$Environment = @{}
+    )
+
+    Import-EnvFile
+
+    $actionScript = Join-Path $script:ScriptsDir 'action.ps1'
+    if (-not (Test-Path -LiteralPath $actionScript)) {
+        throw "Missing $actionScript. Extract the whole archive to a folder and try again."
+    }
+
+    # Start-Process joins ArgumentList with spaces and adds no quoting of its
+    # own, so anything that can contain a space is quoted here.
+    $startArguments = @{
+        FilePath         = 'powershell.exe'
+        ArgumentList     = @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass',
+            '-File', ('"{0}"' -f $actionScript),
+            '-Action', $Action,
+            '-Mode', $script:McpMode,
+            '-ConfigDir', ('"{0}"' -f $script:ConfigDir)
+        )
+        WorkingDirectory = $script:RootDir
+        PassThru         = $true
+    }
+    if ($Purge) { $startArguments['ArgumentList'] += '-Purge' }
+    if ($Elevated) { $startArguments['Verb'] = 'RunAs' }
+    if ($Hidden) {
+        $startArguments['WindowStyle'] = 'Hidden'
+        # Without this the child would block on its own error prompt in a window
+        # nobody can see, and the caller would wait forever for it to exit.
+        $startArguments['ArgumentList'] += '-NoPause'
+    }
+
+    $previous = @{}
+    foreach ($name in $Environment.Keys) {
+        $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        Set-Item -Path "env:$name" -Value $Environment[$name]
+    }
+    try {
+        # The child inherits this environment at creation, so the variables can
+        # be restored as soon as Start-Process returns.
+        $process = Start-Process @startArguments
+    }
+    finally {
+        foreach ($name in $Environment.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+        }
+    }
+
+    if (-not $PassThru) { $process.WaitForExit() }
+    return $process
+}
+
+function Invoke-UnattendedSetup {
+    <#
+        .SYNOPSIS
+        Run first-run setup without prompting, for callers that already
+        collected the API key and folder through their own interface.
+
+        Runs as the signed-in user by design: credentials and config belong in
+        this user's %APPDATA%, which an elevated process cannot resolve.
+
+        The API key is handed to the child through the environment rather than
+        argv, because a command line is readable by any other process on the
+        machine for as long as the setup process lives. src/daemon/setup.py
+        already reads NEURALNEXUS_API_KEY and NEURALNEXUS_WATCH_FOLDER.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$ApiKey,
+        [Parameter(Mandatory)][string]$WatchFolder,
+        [switch]$PassThru
+    )
+
+    if (-not $ApiKey.StartsWith('sk-')) {
+        throw 'NeuralNexus API keys start with "sk-". Paste the full key from your account settings.'
+    }
+    if (-not (Test-Path -LiteralPath $WatchFolder -PathType Container)) {
+        throw "Not a directory: $WatchFolder"
+    }
+
+    return (Start-McpAction -Action 'setup' -PassThru:$PassThru -Environment @{
+            NEURALNEXUS_API_KEY      = $ApiKey
+            NEURALNEXUS_WATCH_FOLDER = (Resolve-Path -LiteralPath $WatchFolder).Path
+        })
+}
+
 function Get-PythonExecutable {
     <#
         .SYNOPSIS
@@ -86,6 +214,24 @@ function Get-PythonExecutable {
     $bundled = Join-Path $script:RootDir 'python\python.exe'
     if (Test-Path $bundled) { return $bundled }
     return Join-Path $script:RootDir '.venv\Scripts\python.exe'
+}
+
+function Resolve-PythonExecutable {
+    <#
+        .SYNOPSIS
+        Return the interpreter, throwing an actionable error when the
+        environment has not been created yet.
+
+        This throws rather than calling exit so both callers can react: the
+        console manager prints the message and returns to its menu, and the
+        graphical manager shows it in a dialog.
+    #>
+    Import-EnvFile
+    $python = Get-PythonExecutable
+    if (-not (Test-Path -LiteralPath $python)) {
+        throw 'Python environment not found. Run Install first (the Install button in NeuralNexus MCP Manager, or ".\neuralnexus-mcp.cmd install").'
+    }
+    return $python
 }
 
 function Test-PythonOk {
@@ -162,6 +308,115 @@ function Import-EnvFile {
     }
     else {
         $script:DefaultConfigDir
+    }
+}
+
+function Get-ConfigFilePath {
+    Import-EnvFile
+    return (Join-Path $script:ConfigDir 'config.json')
+}
+
+function Get-CredentialsFilePath {
+    Import-EnvFile
+    return (Join-Path $script:ConfigDir 'credentials.json')
+}
+
+function Read-DaemonConfig {
+    <#
+        .SYNOPSIS
+        Read config.json and return it as an object, or $null when the daemon
+        has never been configured.
+
+        Reads the file directly rather than shelling out to
+        "python -m src.daemon status". The daemon entry point imports uvicorn
+        and httpx at module scope, so each of those calls costs seconds - far
+        too slow for a window that refreshes on a timer. Every *write* still
+        goes through the Python CLI, so path validation and normalization stay
+        in one place (src/daemon/config.py).
+    #>
+    $path = Get-ConfigFilePath
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
+    }
+    catch {
+        # A half-written or hand-edited config should degrade to "unknown"
+        # rather than take down the caller.
+        return $null
+    }
+}
+
+function Get-SharedFolders {
+    <#
+        .SYNOPSIS
+        The folders currently shared with the avatar, always as an array.
+
+        Every return is prefixed with the comma operator. Without it PowerShell
+        unrolls the array on the way out: no folders would reach the caller as
+        $null, and a single folder as a bare string, so .Count would throw under
+        StrictMode and indexing would yield one character of a path.
+    #>
+    $config = Read-DaemonConfig
+    if (-not $config) { return , @() }
+    if ($config.PSObject.Properties.Name -notcontains 'watched_roots') { return , @() }
+    if (-not $config.watched_roots) { return , @() }
+    return , @($config.watched_roots)
+}
+
+function Test-ApiKeySaved {
+    <#
+        .SYNOPSIS
+        True once first-run setup has stored an API key. The PowerShell
+        counterpart of is_first_run() in src/daemon/setup.py.
+    #>
+    return (Test-Path -LiteralPath (Get-CredentialsFilePath))
+}
+
+function Add-SharedFolder {
+    <#
+        .SYNOPSIS
+        Share more folders with the avatar. Does not need Administrator: the
+        config lives in the user's own profile.
+    #>
+    param([Parameter(Mandatory)][string[]]$Folders)
+
+    $resolved = @()
+    foreach ($folder in $Folders) {
+        $expanded = [Environment]::ExpandEnvironmentVariables($folder)
+        if (-not (Test-Path -LiteralPath $expanded -PathType Container)) {
+            throw "Not a directory: $folder"
+        }
+        $resolved += (Resolve-Path -LiteralPath $expanded).Path
+    }
+
+    $python = Resolve-PythonExecutable
+    Push-Location $script:RootDir
+    try {
+        & $python -m src.daemon configure --add-watch @resolved
+        if ($LASTEXITCODE -ne 0) { throw "Could not share: $($resolved -join ', ')" }
+    }
+    finally {
+        Pop-Location
+    }
+}
+
+function Remove-SharedFolder {
+    <#
+        .SYNOPSIS
+        Stop sharing folders. Deliberately does not check that the folder still
+        exists - un-sharing a folder that was deleted or is on an unplugged
+        drive has to keep working.
+    #>
+    param([Parameter(Mandatory)][string[]]$Folders)
+
+    $python = Resolve-PythonExecutable
+    Push-Location $script:RootDir
+    try {
+        & $python -m src.daemon configure --remove-watch @Folders
+        if ($LASTEXITCODE -ne 0) { throw "Could not stop sharing: $($Folders -join ', ')" }
+    }
+    finally {
+        Pop-Location
     }
 }
 
@@ -343,6 +598,41 @@ function Test-ServiceRunning {
     return ($null -ne $service -and $service.Status -eq 'Running')
 }
 
+function Get-ServiceStateSummary {
+    <#
+        .SYNOPSIS
+        One object describing what the manager needs to render: whether the
+        service exists, whether it is running, and whether it starts with
+        Windows. Querying the Service Control Manager for state needs no
+        elevation, so this is safe to call on a refresh timer.
+    #>
+    $service = Get-McpService
+    if (-not $service) {
+        return [pscustomobject]@{
+            Installed  = $false
+            Running    = $false
+            Status     = 'Not installed'
+            StartType  = ''
+            AutoStarts = $false
+        }
+    }
+
+    # StartType is absent on the Get-Service output of older PowerShell
+    # releases, so it is probed rather than assumed.
+    $startType = ''
+    if ($service.PSObject.Properties.Name -contains 'StartType') {
+        $startType = [string]$service.StartType
+    }
+
+    return [pscustomobject]@{
+        Installed  = $true
+        Running    = ($service.Status -eq 'Running')
+        Status     = [string]$service.Status
+        StartType  = $startType
+        AutoStarts = ($startType -eq 'Automatic')
+    }
+}
+
 function Start-McpService {
     Assert-Administrator
     if (-not (Test-ServiceInstalled)) {
@@ -376,16 +666,6 @@ function Restart-McpService {
     }
     Restart-Service -Name $script:ServiceName -Force
     Write-Host "Restarted $($script:ServiceName)."
-}
-
-function Restart-McpServiceIfRunning {
-    if ((Test-ServiceInstalled) -and (Test-ServiceRunning) -and (Test-Administrator)) {
-        Restart-Service -Name $script:ServiceName -Force
-        Write-Host "Restarted $($script:ServiceName) so the change takes effect."
-    }
-    else {
-        Write-Host 'Note: restart the service for the change to take effect.'
-    }
 }
 
 function Watch-Logs {

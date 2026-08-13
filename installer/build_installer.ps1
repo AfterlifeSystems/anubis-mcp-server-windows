@@ -90,6 +90,8 @@ Copy-Item -Path (Join-Path $RootDir 'LICENSE') -Destination $PayloadDir -Force
 Copy-Item -Path (Join-Path $RootDir '.env.example') -Destination $PayloadDir -Force
 Copy-Item -Path (Join-Path $RootDir 'neuralnexus-mcp.ps1') -Destination $PayloadDir -Force
 Copy-Item -Path (Join-Path $RootDir 'neuralnexus-mcp.cmd') -Destination $PayloadDir -Force
+Copy-Item -Path (Join-Path $RootDir 'manager.ps1') -Destination $PayloadDir -Force
+Copy-Item -Path (Join-Path $RootDir 'NeuralNexus MCP Manager.cmd') -Destination $PayloadDir -Force
 Copy-Item -Path (Join-Path $RootDir 'scripts') -Destination $PayloadDir -Recurse -Force
 
 # Strip caches so they cannot shadow the shipped sources.

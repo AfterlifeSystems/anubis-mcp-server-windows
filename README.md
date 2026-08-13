@@ -22,6 +22,7 @@ account, no port forwarding, no inbound firewall rule, and no public IP.
 | You are | Read |
 |---|---|
 | Someone who just wants it working | [Quick start](#quick-start) |
+| Already installed, want to change something | [The manager window](#the-manager-window) |
 | A developer working on this repo | [Local development](#local-development) |
 
 ## Requirements
@@ -31,53 +32,72 @@ account, no port forwarding, no inbound firewall rule, and no public IP.
 - A NeuralNexus API key starting with `sk-`, from
   [your account settings](https://api.neuralnexus.site/docs#POST/signup)
 - Network access to `api.neuralnexus.site`
-
-Python is **not** required — the installer ships its own.
+- Python 3.11+ installed and on `PATH`
+  ([python.org](https://www.python.org/downloads/windows/) — tick **"Add
+  python.exe to PATH"** during setup). The packaged installer would ship its
+  own, but it is [not published yet](#a-packaged-installer-is-not-published-yet).
 
 ---
 
 ## Quick start
 
-1. Download `NeuralNexusMCPSetup.exe` from the releases page.
-2. Double-click it.
-3. Windows will show **"Windows protected your PC"**. This installer is not yet
-   code-signed. Click **More info** → **Run anyway**.
-4. Approve the Administrator prompt.
-5. Paste your API key (starts with `sk-`).
-6. Choose the folder to share.
+1. On the [repository page](https://github.com/AfterlifeSystems/anubis-mcp-server-windows),
+   choose **Code → Download ZIP**.
+2. Right-click the downloaded zip → **Extract All…** and pick a folder.
+
+   > **Extract the whole archive first.** If you double-click a `.cmd` while
+   > still looking *inside* the zip, Windows unpacks only that one file to a
+   > temp folder, and it fails because the `scripts` folder is not there.
+
+3. Open the extracted folder. You should see `Install NeuralNexus MCP.cmd`
+   next to a `scripts` folder.
+4. Double-click **`Install NeuralNexus MCP.cmd`**.
+5. Approve the Administrator prompt — registering a background service needs it.
+6. Paste your API key (starts with `sk-`) and choose the folder to share.
 7. Done. The service starts immediately and runs whenever the PC is on.
 
-To check on it later, open **NeuralNexus MCP Manager** from the Start menu.
+To check on it later, double-click **`NeuralNexus MCP Manager.cmd`**.
 
 > **Using OneDrive?** If the folder you shared is synced by OneDrive, right-click
 > it in File Explorer and choose **"Always keep on this device"**. Files kept
 > online-only are placeholders on disk, and the background service cannot
 > download them on demand.
 
-### Installing from the repository instead
+### A packaged installer is not published yet
 
-If you have the source rather than the packaged installer:
+`installer\` holds a complete Inno Setup build that produces a single
+`NeuralNexusMCPSetup.exe` bundling its own Python, so end users would need no
+Python and no extraction step. It has not been built and released yet, so the
+extract-and-double-click route above is the way to install today. See
+[Building the installer](#building-the-installer) if you want to produce one.
 
-1. Download the repo zip and **extract the whole archive** to a folder
-   (do not double-click the `.cmd` from inside the zip window — Windows then
-   only unpacks that one file and install will fail looking for `scripts\`).
-2. Open the extracted folder. You should see `Install NeuralNexus MCP.cmd`
-   next to a `scripts` folder.
-3. Double-click `Install NeuralNexus MCP.cmd`.
+---
 
-It requests Administrator rights, creates a virtual environment, asks for your
-API key and folder, then registers and starts the service. This path needs
-Python 3.11+ already installed and on `PATH`.
+## The manager window
+
+Double-click **`NeuralNexus MCP Manager.cmd`** (or run `.\neuralnexus-mcp.cmd gui`)
+for a window that covers everything most people need:
+
+- whether the service is running, and whether it starts with Windows
+- **Start**, **Stop**, and **Restart**
+- the list of shared folders, with **Add folder…** and **Stop sharing**
+- a live tail of the log
+- first-run setup — API key and folder — if the service is not configured yet
+
+The manager runs as you, not as Administrator. It asks for Administrator once
+per action that controls the service, and folder changes need no prompt at all
+because your settings live in your own profile.
 
 ---
 
 ## Day-to-day commands
 
-Run these from the install folder (or the repo). The manager does not need
-Administrator rights for read-only commands.
+Everything in the manager window is also available from a terminal. Run these
+from the install folder (or the repo).
 
 | Command | What it does |
 |---|---|
+| `.\neuralnexus-mcp.cmd gui` | Open the manager window |
 | `.\neuralnexus-mcp.cmd` | Interactive menu |
 | `.\neuralnexus-mcp.cmd status` | Service state and current settings |
 | `.\neuralnexus-mcp.cmd start` | Start the service |
@@ -89,8 +109,10 @@ Administrator rights for read-only commands.
 | `.\neuralnexus-mcp.cmd logs` | Follow the log file |
 | `.\neuralnexus-mcp.cmd uninstall` | Remove the service |
 
-You can also manage the service from **Services** (`services.msc`) — look for
-**NeuralNexus MCP**.
+None of these need an elevated window: `start`, `stop`, `restart`, `install`,
+and `uninstall` request Administrator for themselves, and the rest do not need
+it. You can also manage the service from **Services** (`services.msc`) — look
+for **NeuralNexus MCP**.
 
 ### Logs
 
@@ -249,6 +271,13 @@ The build downloads an embedded CPython, enables `site-packages` in its `._pth`
 file, vendors every dependency at build time, and packs the result. The
 resulting installer needs no network access and no Python on the target machine.
 
+**No release has been published yet**, which is why [Quick start](#quick-start)
+documents the extract-and-double-click route instead. To publish one, run the
+build above on Windows and attach `dist\NeuralNexusMCPSetup.exe` to a GitHub
+release; then the quick start can become "download the exe and run it". The
+output is unsigned, so SmartScreen warns on first run until it is signed with an
+Authenticode certificate.
+
 ---
 
 ## API contract (Anubis / backend developers)
@@ -301,9 +330,10 @@ overrides it.
 
 ## Uninstall
 
-Use **Apps → Installed apps → NeuralNexus MCP → Uninstall**, or double-click
-`Uninstall NeuralNexus MCP.cmd` in the repo. Either way you are asked whether to
-delete your saved settings and API key.
+Double-click `Uninstall NeuralNexus MCP.cmd`, or use **Advanced → Uninstall
+NeuralNexus MCP** in the manager window. Either way you are asked whether to
+delete your saved settings and API key. (Once a packaged installer is published,
+**Apps → Installed apps → NeuralNexus MCP → Uninstall** does the same thing.)
 
 From a command line:
 
@@ -318,9 +348,10 @@ From a command line:
 
 | Problem | What to try |
 |---------|-------------|
-| "Windows protected your PC" on the installer | Expected — the installer is unsigned. **More info** → **Run anyway** |
-| "Access is denied" managing the service | Run from an Administrator PowerShell, or use `Install NeuralNexus MCP.cmd`, which elevates itself |
-| Service will not start | `.\neuralnexus-mcp.cmd status`, then `.\neuralnexus-mcp.cmd logs` |
+| A `.cmd` window flashes and vanishes, or "The argument '.\scripts\install.ps1' … does not exist" | You ran it from inside the zip window. Extract the whole archive first, then run it from the extracted folder — the `.cmd` needs the `scripts` folder beside it |
+| "Windows protected your PC" | Expected on downloaded files — **More info** → **Run anyway**, or right-click the file → Properties → **Unblock** |
+| "Access is denied" managing the service | Use the manager window or `neuralnexus-mcp.cmd`, which request Administrator per action; `Install NeuralNexus MCP.cmd` elevates itself |
+| Service will not start | `.\neuralnexus-mcp.cmd status`, then `.\neuralnexus-mcp.cmd logs` — or read the log pane in the manager window |
 | Reading OneDrive files hangs or fails | The file is online-only — right-click the folder → **Always keep on this device** |
 | Avatar sees no folders | `.\neuralnexus-mcp.cmd folders`; a folder that was deleted or is on an unplugged drive is dropped automatically |
 | Tool calls say "Path not allowed" | The path is outside every shared folder. Add it with `add-folder` |
@@ -336,8 +367,11 @@ From a command line:
 ```
 Install NeuralNexus MCP.cmd     Double-click installer for non-developers
 Uninstall NeuralNexus MCP.cmd   Double-click uninstaller
-neuralnexus-mcp.cmd / .ps1      Main user entrypoint (menu + commands)
+NeuralNexus MCP Manager.cmd     Double-click launcher for the manager window
+manager.ps1                     The manager window (Windows Forms)
+neuralnexus-mcp.cmd / .ps1      Console entrypoint (menu + commands)
 scripts/lib.ps1                 Platform seam: service lifecycle, env, logs
+scripts/action.ps1              One operation per process, elevated on demand
 scripts/                        install, stop, uninstall, dev helpers
 installer/                      Embedded-Python build + Inno Setup wizard
 src/daemon/                     Setup, relay, registration, Windows Service host

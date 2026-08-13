@@ -3,13 +3,18 @@
 # Port of scripts/uninstall.sh.
 
 [CmdletBinding()]
-param([switch]$Purge)
+param(
+    [switch]$Purge,
+
+    [ValidateSet('prod', 'dev')]
+    [string]$Mode = 'prod'
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'lib.ps1')
-Initialize-McpMode -Mode 'prod'
+Initialize-McpMode -Mode $Mode
 
 Assert-Administrator
 Import-EnvFile

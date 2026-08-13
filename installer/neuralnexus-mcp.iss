@@ -41,7 +41,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Source: "..\build\payload\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\NeuralNexus MCP Manager"; Filename: "{app}\neuralnexus-mcp.cmd"; WorkingDir: "{app}"
+; Points at PowerShell directly rather than at a .cmd wrapper so that opening
+; the manager does not flash a console window behind it.
+Name: "{group}\NeuralNexus MCP Manager"; \
+    Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; \
+    Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\manager.ps1"""; \
+    WorkingDir: "{app}"
 Name: "{group}\Uninstall NeuralNexus MCP"; Filename: "{uninstallexe}"
 
 [Run]
@@ -177,6 +182,8 @@ begin
   begin
     WarningText :=
       'NeuralNexus MCP is installed and running.' + #13#10#13#10 +
+      'To check on it, share another folder, or read the log, open ' +
+      '"NeuralNexus MCP Manager" from the Start menu.' + #13#10#13#10 +
       'If the folder you shared is synced by OneDrive, right-click it in ' +
       'File Explorer and choose "Always keep on this device". Files kept ' +
       'online-only cannot be read by the background service.';
